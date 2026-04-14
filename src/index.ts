@@ -1,4 +1,4 @@
-import { defineIntegration, IntegrationValidationError } from '@weldable/integration-core'
+import { defineIntegration, IntegrationValidationError, fakeId } from '@weldable/integration-core'
 import { parseRange, valuesToMarkdownTable, isInvalidRangeError } from './range'
 import { filterRows } from './search'
 
@@ -83,6 +83,15 @@ export default defineIntegration({
         { name: 'values', type: 'array', description: '(With range) 2D array of cell values (rows of columns).' },
         { name: 'markdown', type: 'string', description: '(With range) Values rendered as a markdown table for legibility.' },
       ],
+      mockExecute: async (args, ctx) => {
+        if (!args.range) {
+          return { title: 'Mock Spreadsheet', tabs: [{ name: 'Sheet1', rowCount: 3, colCount: 3 }] }
+        }
+        const headers = ['Name', 'Status', 'Value']
+        const rows = [['Alice', 'active', '100'], ['Bob', 'inactive', '200']]
+        const values = [headers, ...rows]
+        return { title: 'Mock Spreadsheet', range: String(args.range), values, markdown: `| ${headers.join(' | ')} |\n| ${headers.map(() => '---').join(' | ')} |\n${rows.map(r => `| ${r.join(' | ')} |`).join('\n')}` }
+      },
       execute: async (args, ctx) => {
         const spreadsheetId = requireString(args, 'spreadsheetId')
         const range = typeof args.range === 'string' && args.range ? args.range : undefined
@@ -155,6 +164,11 @@ export default defineIntegration({
         { name: 'title', type: 'string', description: 'Title of the created spreadsheet.' },
         { name: 'url', type: 'string', description: 'Shareable web URL of the spreadsheet.' },
       ],
+      mockExecute: async (args, ctx) => {
+        const spreadsheetId = fakeId(ctx.seed, 44)
+        const title = String(args.title ?? 'Mock Spreadsheet')
+        return { spreadsheetId, title, url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` }
+      },
       execute: async (args, ctx) => {
         const title = requireString(args, 'title')
         const values = args.values === undefined ? undefined : requireValues(args.values)
@@ -226,6 +240,12 @@ export default defineIntegration({
         { name: 'updatedCells', type: 'number', description: 'Number of cells written (overwrite only).' },
         { name: 'updatedRows', type: 'number', description: 'Number of rows appended (append only).' },
       ],
+      mockExecute: async (args, ctx) => ({
+        mode: 'append',
+        updatedRange: String(args.range ?? 'Sheet1!A2:A3'),
+        updatedCells: 2,
+        updatedRows: 1,
+      }),
       execute: async (args, ctx) => {
         const spreadsheetId = requireString(args, 'spreadsheetId')
         const range = requireString(args, 'range')
@@ -329,6 +349,11 @@ export default defineIntegration({
         { name: 'matchCount', type: 'number', description: 'Number of matching rows returned.' },
         { name: 'totalScanned', type: 'number', description: 'Number of data rows scanned before the limit was reached.' },
       ],
+      mockExecute: async (_args, _ctx) => {
+        const headers = ['Name', 'Status']
+        const values = [['Alice', 'active'], ['Bob', 'active']]
+        return { headers, values, markdown: `| Name | Status |\n| --- | --- |\n| Alice | active |\n| Bob | active |`, matchCount: 2, totalScanned: 3 }
+      },
       execute: async (args, ctx) => {
         const spreadsheetId = requireString(args, 'spreadsheetId')
         const rawRange = typeof args.range === 'string' && args.range ? args.range : undefined
