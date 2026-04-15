@@ -17,14 +17,40 @@ npm install @weldable/integration-google-sheets @weldable/integration-core
 ```ts
 import integration from '@weldable/integration-google-sheets'
 
-// Pass to a Weldable-compatible host
-console.log(integration.actions.map(a => a.id))
-```
+// Read a range (returns a markdown table)
+const read = integration.actions.find(a => a.id === 'google_sheets.read')!
 
-## Contributing and releasing
+const data = await read.execute(
+  {
+    spreadsheetId: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms',
+    range: 'Sheet1!A1:D10',
+  },
+  ctx, // ActionContext from your Weldable-compatible host
+)
 
-See [CONTRIBUTING.md](https://github.com/weldable/integration-core/blob/main/CONTRIBUTING.md) in `@weldable/integration-core` for the development workflow and release process.
+console.log(data.markdown) // formatted table of the range
 
-## License
+// Write values to a range
+const edit = integration.actions.find(a => a.id === 'google_sheets.edit')!
 
-MIT
+await edit.execute(
+  {
+    spreadsheetId: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms',
+    range: 'Sheet1!A2:C2',
+    values: [['Alice', '42', '2025-01-15']],
+  },
+  ctx,
+)
+
+// Create a new spreadsheet
+const create = integration.actions.find(a => a.id === 'google_sheets.create')!
+
+const sheet = await create.execute(
+  {
+    title: 'Sales data 2025',
+    values: [['Name', 'Amount', 'Date'], ['Alice', '500', '2025-01-15']],
+  },
+  ctx,
+)
+
+console.log(sheet.spreadsheetId)
