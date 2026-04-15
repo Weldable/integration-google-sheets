@@ -1,6 +1,6 @@
 import { defineIntegration, IntegrationValidationError, fakeId } from '@weldable/integration-core'
-import { parseRange, valuesToMarkdownTable, isInvalidRangeError } from './range'
-import { filterRows } from './search'
+import { parseRange, valuesToMarkdownTable, isInvalidRangeError } from './range.js'
+import { filterRows } from './search.js'
 
 interface SheetProperties {
   sheetId?: number
