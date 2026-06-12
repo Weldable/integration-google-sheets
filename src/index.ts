@@ -68,12 +68,29 @@ export default defineIntegration({
           type: 'string',
           required: true,
           description: 'The spreadsheet ID (from the Google Sheets URL).',
+          // Auto-populate the picker with the user's spreadsheets via Google Drive,
+          // and refresh the dependent `range` picker when the spreadsheet changes.
+          altersDynamicFields: true,
+          dynamic: {
+            action: 'google_drive.find',
+            args: { type: 'spreadsheet' },
+            optionsPath: 'files',
+            valueKey: 'id',
+            labelKey: 'name',
+          },
         },
         {
           name: 'range',
           type: 'string',
           required: false,
           description: "Optional A1-notation range to read (e.g. 'Sheet1!A1:D50'). If omitted, returns spreadsheet metadata (title + list of tabs) instead of cell values.",
+          // Self-contained: list this spreadsheet's tabs by reading it with no range.
+          dynamic: {
+            action: 'google_sheets.read',
+            argsFrom: { spreadsheetId: 'spreadsheetId' },
+            optionsPath: 'tabs',
+            valueKey: 'name',
+          },
         },
       ],
       outputFields: [
@@ -203,7 +220,7 @@ export default defineIntegration({
       actionId: 'edit',
       name: 'Edit spreadsheet',
       description:
-        "Write values to a spreadsheet. The range shape decides the behavior: explicit cell references ('Sheet1!A1', 'Sheet1!A1:C5') OVERWRITE those cells; a tab name only ('Sheet1') or open columns ('Sheet1!A:D') APPEND new rows. If the target tab does not exist it is auto-created and the write retries. Values is a 2D array (rows of columns).",
+        "Write values to a spreadsheet. The range shape decides the behavior: explicit cell references ('Sheet1!A1', 'Sheet1!A1:C5') OVERWRITE those cells; a tab name only ('Sheet1') or open columns ('Sheet1!A:D') APPEND new rows. If the target tab does not exist it is auto-created and the write retries. Values is a 2D array (rows of columns). For explicit vendor semantics without the range-shape branching, prefer update_values (overwrite) or append_values (append).",
       intents: [
         'update cells in a spreadsheet',
         'write values to a sheet',
@@ -295,7 +312,7 @@ export default defineIntegration({
       actionId: 'search',
       name: 'Search spreadsheet rows',
       description:
-        "Return rows from a spreadsheet that match a set of column → value conditions. Matching is case-insensitive exact equality; multiple `where` entries are ANDed together. By default the first row is treated as headers and `where` keys are matched against header names. Example: where: { Status: 'active', Region: 'EU' }. The API has no server-side WHERE clause, so the full range is read and filtered in-memory — prefer passing a narrow `range` on very large sheets.",
+        "Return rows from a spreadsheet that match a set of column → value conditions. Matching is case-insensitive exact equality; multiple `where` entries are ANDed together. By default the first row is treated as headers and `where` keys are matched against header names. Example: where: { Status: 'active', Region: 'EU' }. The API has no server-side WHERE clause, so the full range is read and filtered in-memory — prefer passing a narrow `range` on very large sheets. In a workflow, get_values plus a transform step expresses arbitrary filtering beyond exact equality.",
       intents: [
         'find rows in the spreadsheet where',
         'get rows matching a value in google sheets',
@@ -402,6 +419,236 @@ export default defineIntegration({
           matchCount: result.matchCount,
           totalScanned: result.totalScanned,
         }
+      },
+    },
+    // ── Vendor values surface (spreadsheets.values pass-throughs) ──────────
+    {
+      actionId: 'get_values',
+      name: 'Get values (raw)',
+      description:
+        "Read a range with the vendor spreadsheets.values.get surface: returns the raw { range, majorDimension, values } response. Ranges use A1 notation ('Sheet1!A1:D50'). Use read for a friendlier tabbed/markdown view; use this when downstream steps consume the vendor shape directly.",
+      intents: [
+        'get raw cell values from a sheet',
+        'read a range with vendor semantics',
+        'fetch spreadsheet values as returned by the api',
+        'get values from a range in google sheets',
+        'read formulas from a spreadsheet',
+      ],
+      preview: '{spreadsheetId} {range}',
+      inputFields: [
+        {
+          name: 'spreadsheetId',
+          type: 'string',
+          required: true,
+          description: 'The spreadsheet ID.',
+        },
+        {
+          name: 'range',
+          type: 'string',
+          required: true,
+          description: "A1-notation range to read (e.g. 'Sheet1!A1:D50').",
+        },
+        {
+          name: 'majorDimension',
+          type: 'enum',
+          required: false,
+          description: 'Whether values are grouped by rows or columns.',
+          default: 'ROWS',
+          options: [
+            { label: 'Rows', value: 'ROWS' },
+            { label: 'Columns', value: 'COLUMNS' },
+          ],
+        },
+        {
+          name: 'valueRenderOption',
+          type: 'enum',
+          required: false,
+          description: 'How values render: calculated values, unformatted numbers, or the formulas themselves.',
+          default: 'FORMATTED_VALUE',
+          options: [
+            { label: 'Formatted value', value: 'FORMATTED_VALUE' },
+            { label: 'Unformatted value', value: 'UNFORMATTED_VALUE' },
+            { label: 'Formula', value: 'FORMULA' },
+          ],
+        },
+      ],
+      outputFields: [
+        { name: 'range', type: 'string', description: 'The actual range covered by the response.' },
+        { name: 'majorDimension', type: 'string', description: 'ROWS or COLUMNS.' },
+        { name: 'values', type: 'array', description: '2D array of cell values. Trailing empty rows/columns are omitted.' },
+      ],
+      mockExecute: async (args, _ctx) => ({
+        range: String(args.range ?? 'Sheet1!A1:B2'),
+        majorDimension: String(args.majorDimension ?? 'ROWS'),
+        values: [['Name', 'Value'], ['Alice', '100']],
+      }),
+      execute: async (args, ctx) => {
+        const spreadsheetId = requireString(args, 'spreadsheetId')
+        const range = requireString(args, 'range')
+        const query: Record<string, string> = {}
+        if (typeof args.majorDimension === 'string' && args.majorDimension) query.majorDimension = args.majorDimension
+        if (typeof args.valueRenderOption === 'string' && args.valueRenderOption) query.valueRenderOption = args.valueRenderOption
+        const res = await ctx.http.get(
+          `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+          { query },
+        )
+        return res.data as Record<string, unknown>
+      },
+    },
+    {
+      actionId: 'update_values',
+      name: 'Update values (raw)',
+      description:
+        'Overwrite a range with the vendor spreadsheets.values.update surface. Always overwrites exactly the addressed cells — no append branching, no tab auto-creation. Returns the raw vendor response.',
+      intents: [
+        'overwrite cells in a range',
+        'set values in a spreadsheet range',
+        'update a range with vendor semantics',
+        'write values to specific cells',
+        'replace cell contents in google sheets',
+      ],
+      preview: '{spreadsheetId} {range}',
+      inputFields: [
+        {
+          name: 'spreadsheetId',
+          type: 'string',
+          required: true,
+          description: 'The spreadsheet ID.',
+        },
+        {
+          name: 'range',
+          type: 'string',
+          required: true,
+          description: "A1-notation range to overwrite (e.g. 'Sheet1!A1:C5').",
+        },
+        {
+          name: 'values',
+          type: 'array',
+          required: true,
+          description: "2D array of rows. Example: [['Month','Revenue'],['Jan',1000]]",
+        },
+        {
+          name: 'valueInputOption',
+          type: 'enum',
+          required: false,
+          description: 'How input is interpreted: USER_ENTERED parses as if typed into the UI (numbers, dates, formulas); RAW stores strings verbatim.',
+          default: 'USER_ENTERED',
+          options: [
+            { label: 'User entered', value: 'USER_ENTERED' },
+            { label: 'Raw', value: 'RAW' },
+          ],
+        },
+      ],
+      outputFields: [
+        { name: 'spreadsheetId', type: 'string', description: 'The spreadsheet that was updated.' },
+        { name: 'updatedRange', type: 'string', description: 'The A1 range that was written.' },
+        { name: 'updatedRows', type: 'number', description: 'Number of rows updated.' },
+        { name: 'updatedColumns', type: 'number', description: 'Number of columns updated.' },
+        { name: 'updatedCells', type: 'number', description: 'Number of cells updated.' },
+      ],
+      mockExecute: async (args, _ctx) => ({
+        spreadsheetId: String(args.spreadsheetId ?? 'mock-spreadsheet'),
+        updatedRange: String(args.range ?? 'Sheet1!A1:B2'),
+        updatedRows: 2,
+        updatedColumns: 2,
+        updatedCells: 4,
+      }),
+      execute: async (args, ctx) => {
+        const spreadsheetId = requireString(args, 'spreadsheetId')
+        const range = requireString(args, 'range')
+        const values = requireValues(args.values)
+        const valueInputOption =
+          typeof args.valueInputOption === 'string' && args.valueInputOption ? args.valueInputOption : 'USER_ENTERED'
+        const res = await ctx.http.put(
+          `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+          { values },
+          { query: { valueInputOption } },
+        )
+        return res.data as Record<string, unknown>
+      },
+    },
+    {
+      actionId: 'append_values',
+      name: 'Append values (raw)',
+      description:
+        'Append rows after a table with the vendor spreadsheets.values.append surface. The range locates the table to append to (a tab name is typical); the API finds the first empty row. No tab auto-creation. Returns the raw vendor response with an updates object.',
+      intents: [
+        'append rows to a sheet table',
+        'add rows after existing data',
+        'append values with vendor semantics',
+        'insert new rows at the end of a sheet',
+        'log a row to google sheets raw',
+      ],
+      preview: '{spreadsheetId} {range}',
+      inputFields: [
+        {
+          name: 'spreadsheetId',
+          type: 'string',
+          required: true,
+          description: 'The spreadsheet ID.',
+        },
+        {
+          name: 'range',
+          type: 'string',
+          required: true,
+          description: "A1 range locating the table to append to — typically the tab name ('Sheet1').",
+        },
+        {
+          name: 'values',
+          type: 'array',
+          required: true,
+          description: "2D array of rows to append. Example: [['Jan', 1000]]",
+        },
+        {
+          name: 'valueInputOption',
+          type: 'enum',
+          required: false,
+          description: 'How input is interpreted: USER_ENTERED parses as if typed into the UI; RAW stores strings verbatim.',
+          default: 'USER_ENTERED',
+          options: [
+            { label: 'User entered', value: 'USER_ENTERED' },
+            { label: 'Raw', value: 'RAW' },
+          ],
+        },
+        {
+          name: 'insertDataOption',
+          type: 'enum',
+          required: false,
+          description: 'INSERT_ROWS inserts new rows for the data; OVERWRITE writes over anything after the table.',
+          default: 'INSERT_ROWS',
+          options: [
+            { label: 'Insert rows', value: 'INSERT_ROWS' },
+            { label: 'Overwrite', value: 'OVERWRITE' },
+          ],
+        },
+      ],
+      outputFields: [
+        { name: 'spreadsheetId', type: 'string', description: 'The spreadsheet that was updated.' },
+        { name: 'tableRange', type: 'string', description: 'The range of the table the data was appended after.' },
+        { name: 'updates', type: 'object', description: 'Vendor update summary: { updatedRange, updatedRows, updatedColumns, updatedCells }.' },
+      ],
+      mockExecute: async (args, _ctx) => ({
+        spreadsheetId: String(args.spreadsheetId ?? 'mock-spreadsheet'),
+        tableRange: 'Sheet1!A1:B3',
+        updates: { updatedRange: 'Sheet1!A4:B4', updatedRows: 1, updatedColumns: 2, updatedCells: 2 },
+      }),
+      execute: async (args, ctx) => {
+        const spreadsheetId = requireString(args, 'spreadsheetId')
+        const range = requireString(args, 'range')
+        const values = requireValues(args.values)
+        const query: Record<string, string> = {
+          valueInputOption:
+            typeof args.valueInputOption === 'string' && args.valueInputOption ? args.valueInputOption : 'USER_ENTERED',
+        }
+        if (typeof args.insertDataOption === 'string' && args.insertDataOption) {
+          query.insertDataOption = args.insertDataOption
+        }
+        const res = await ctx.http.post(
+          `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append`,
+          { values },
+          { query },
+        )
+        return res.data as Record<string, unknown>
       },
     },
     {
